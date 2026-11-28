@@ -27,12 +27,15 @@ aapt2 link \
     "$BUILD/res/compiled.zip"
 
 echo "[2/5] Compiling Java sources..."
-javac -source 11 -target 11 \
+SRC_FILES=()
+while IFS= read -r -d '' src; do
+    SRC_FILES+=("$src")
+done < <(find "$ROOT/src" -name '*.java' -print0)
+javac --release 17 \
     -classpath "$SDK_JAR" \
     -d "$BUILD/classes" \
     "$BUILD/gen/com/arr3sx/kernelmanager/R.java" \
-    "$ROOT/src/com/arr3sx/kernelmanager/RootShell.java" \
-    "$ROOT/src/com/arr3sx/kernelmanager/MainActivity.java"
+    "${SRC_FILES[@]}"
 
 echo "[3/5] Converting bytecode to DEX with d8..."
 d8 --min-api 28 \

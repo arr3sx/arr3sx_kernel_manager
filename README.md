@@ -4,7 +4,8 @@ A lightweight, root-powered Android kernel manager built with a **Material 3 Exp
 
 ## Features
 
-- **Material 3 Expressive UI**: Tonal dark surfaces, bento telemetry tiles, dynamic temperature coloring, shape-morphing pill selectors, and ripple feedback.
+- **Material 3 Expressive UI**: Full light/dark tonal surfaces, bento telemetry tiles, dynamic temperature coloring, shape-morphing pill selectors, and ripple feedback.
+- **User-owned colors**: The entire palette is generated at runtime from a seed color you pick (any hex value) or from the Android 12+ wallpaper palette. Google's official Material Color Utilities (2025 Expressive spec) expands the seed into primary, secondary, tertiary, neutral and error tonal palettes, so surfaces, cards, buttons, switches, spinners, dialogs and system bars all stay in one contrast-checked scheme. Change it any time from the palette button in the header.
 - **Live Telemetry**: Real-time Big/Little cluster clocks, online CPU mask, effective policy max, SoC temperature, and BUCK2 OCP guard counters.
 - **Performance States**: One-tap switching between `Balanced`, `Performance`, `Extreme`, and `Battery` profiles.
 - **Overclock & OCP Guard**: Runtime toggle for big-cluster overclocking and dynamic BUCK2 OCP step-down protection.
@@ -32,7 +33,7 @@ Any kernel exposing the following sysfs nodes under `/sys/kernel/arr3sx/` is com
 
 ## Building
 
-Requires JDK 11+, Android Build-Tools (`aapt2`, `d8`, `zipalign`, `apksigner`), and an `android.jar` (API 33+).
+Requires JDK 17+, Android Build-Tools (`aapt2`, `d8`, `zipalign`, `apksigner`), and an `android.jar` (API 33+). The build compiles with `--release 17` because the vendored Material Color Utilities use modern Java syntax; D8 desugars it for the app's `minSdk 28`.
 
 ```bash
 # Optional: point to an existing android.jar
@@ -41,3 +42,7 @@ export ANDROID_JAR=/path/to/android-33/android.jar
 ```
 
 Output: `arr3sx_kernel_manager.apk` (signed with a local debug keystore).
+
+## Credits
+
+Color generation uses Google's [material-color-utilities](https://github.com/material-foundation/material-color-utilities) (Apache License 2.0), vendored under `src/com/arr3sx/kernelmanager/m3/` so the app can build offline with the plain `aapt2`/`javac`/`d8` toolchain.
