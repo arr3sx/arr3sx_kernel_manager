@@ -337,6 +337,13 @@ fun KernelManagerApp(
                             refreshNow()
                         }
                     },
+                    onChargeBypassToggle = { on ->
+                        scope.launch {
+                            val ok = KernelRepository.applyChargeBypass(on)
+                            showFeedback(ok, if (on) "Charging paused (bypass active)" else "Normal charging resumed")
+                            refreshNow()
+                        }
+                    },
                 )
                 Destination.SETTINGS -> SettingsScreen(
                     themeMode = themeMode,
@@ -859,6 +866,7 @@ private fun ControlsScreen(
     onSliderCommit: (Float) -> Unit,
     onSwapChange: (Float) -> Unit,
     onSwapCommit: (Float) -> Unit,
+    onChargeBypassToggle: (Boolean) -> Unit,
 ) {
     val hookEnabled = connected && hasHook
     LazyColumn(
@@ -1091,6 +1099,18 @@ private fun ControlsScreen(
                     }
                 }
             }
+        }
+
+        item {
+            SectionTitle("Battery")
+            GroupedSwitchRow(
+                title = "Pause charging (bypass)",
+                supporting = "Stops charging while plugged in to reduce battery heat during heavy load.",
+                checked = status.chargeBypass,
+                enabled = connected,
+                shape = RoundedCornerShape(28.dp),
+                onCheckedChange = onChargeBypassToggle,
+            )
         }
     }
 }

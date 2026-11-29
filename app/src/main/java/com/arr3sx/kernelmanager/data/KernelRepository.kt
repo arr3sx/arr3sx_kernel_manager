@@ -49,6 +49,7 @@ data class KernelStatus(
     val batteryPct: Int = 0,
     val batteryTempC: Float = 0f,
     val batteryCurrentMa: Int = 0,
+    val chargeBypass: Boolean = false,
     // System & I/O
     val ioScheduler: String = "—",
     val tcpCongestion: String = "—",
@@ -114,6 +115,7 @@ object KernelRepository {
         val batPct = RootShell.readNode("$BAT_ROOT/capacity").toIntOrNull() ?: 0
         val batTemp = (RootShell.readNode("$BAT_ROOT/temp").toIntOrNull() ?: 0) / 10f
         val batCur = RootShell.readNode("$BAT_ROOT/current_now").toIntOrNull() ?: 0
+        val chargeBypass = (RootShell.readNode("$BAT_ROOT/batt_slate_mode").toIntOrNull() ?: 0) == 1
 
         val ioRaw = RootShell.readNode(IO_SCHED)
         val ioCur = Regex("\\[([^\\]]+)]").find(ioRaw)?.groupValues?.getOrNull(1) ?: "—"
@@ -147,6 +149,7 @@ object KernelRepository {
             batteryPct = batPct,
             batteryTempC = batTemp,
             batteryCurrentMa = batCur,
+            chargeBypass = chargeBypass,
             ioScheduler = ioCur,
             tcpCongestion = tcpCur,
             swappiness = swappiness,
@@ -210,6 +213,10 @@ object KernelRepository {
 
     suspend fun applySwappiness(value: Int): Boolean = withContext(Dispatchers.IO) {
         RootShell.writeNode(VM_SWAPPINESS, value.coerceIn(0, 200).toString())
+    }
+
+    suspend fun applyChargeBypass(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode("$BAT_ROOT/batt_slate_mode", if (enabled) "1" else "0")
     }
 
     suspend fun applyFrequencyLock(
