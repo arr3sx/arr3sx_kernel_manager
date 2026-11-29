@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,13 +72,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.arr3sx.kernelmanager.data.BootConfig
 import com.arr3sx.kernelmanager.data.KernelRepository
 import com.arr3sx.kernelmanager.data.KernelStatus
 import com.arr3sx.kernelmanager.data.PerformanceProfile
+import com.arr3sx.kernelmanager.data.SystemCapabilities
 import com.arr3sx.kernelmanager.data.ThemeMode
 import com.arr3sx.kernelmanager.data.ThermalMode
 import kotlinx.coroutines.delay
@@ -86,10 +96,12 @@ import java.util.Locale
 private enum class Destination(val label: String, val icon: ImageVector) {
     TELEMETRY("Telemetry", Icons.Rounded.Speed),
     CONTROLS("Controls", Icons.Rounded.Tune),
-    APPEARANCE("Appearance", Icons.Rounded.Palette),
+    SETTINGS("Settings", Icons.Rounded.Palette),
 }
 
 private enum class ConnectionState { LOADING, CONNECTED, ERROR }
+
+private enum class PickerType { BIG_LOCK, LIT_LOCK, GPU_LOCK, IO_SCHED, TCP_CONG }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -97,6 +109,7 @@ fun KernelManagerApp(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -104,19 +117,21 @@ fun KernelManagerApp(
     var currentTab by remember { mutableStateOf(Destination.TELEMETRY) }
     var connectionState by remember { mutableStateOf(ConnectionState.LOADING) }
     var status by remember { mutableStateOf(KernelStatus()) }
-    var bigFreqs by remember { mutableStateOf(KernelRepository.defaultBigFreqs) }
-    var litFreqs by remember { mutableStateOf(KernelRepository.defaultLitFreqs) }
+    var caps by remember { mutableStateOf(SystemCapabilities()) }
+    var applyOnBoot by remember { mutableStateOf(BootConfig.load(context).applyOnBoot) }
+
+    val bigHistory = remember { mutableStateListOf<Float>() }
 
     var showFullOffDialog by remember { mutableStateOf(false) }
-    var freqPickerIsBig by remember { mutableStateOf<Boolean?>(null) }
+    var activePicker by remember { mutableStateOf<PickerType?>(null) }
     var sliderValue by remember { mutableFloatStateOf(85f) }
     var sliderDragging by remember { mutableStateOf(false) }
+    var swapSlider by remember { mutableFloatStateOf(60f) }
+    var swapDragging by remember { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
-        val (big, lit) = KernelRepository.loadFrequencies()
-        bigFreqs = big
-        litFreqs = lit
+        caps = KernelRepository.loadCapabilities()
     }
 
     LaunchedEffect(retryNonce) {
@@ -125,9 +140,10 @@ fun KernelManagerApp(
             if (latest != null) {
                 status = latest
                 connectionState = ConnectionState.CONNECTED
-                if (!sliderDragging) {
-                    sliderValue = latest.thermalLimitC.toFloat()
-                }
+                bigHistory.add((latest.bigCurKhz / 1000f).coerceAtLeast(0f))
+                if (bigHistory.size > 30) bigHistory.removeAt(0)
+                if (!sliderDragging) sliderValue = latest.thermalLimitC.toFloat()
+                if (!swapDragging) swapSlider = latest.swappiness.toFloat()
             } else {
                 connectionState = ConnectionState.ERROR
             }
@@ -139,7 +155,7 @@ fun KernelManagerApp(
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(
-                if (ok) successMessage else "Couldn't apply the change. Check root access and the kernel hook."
+                if (ok) successMessage else "Couldn't apply the change. Check root access."
             )
         }
     }
@@ -171,8 +187,12 @@ fun KernelManagerApp(
                         )
                         val subtitle = when (connectionState) {
                             ConnectionState.LOADING -> "Checking kernel hooks…"
-                            ConnectionState.ERROR -> "No kernel hook"
-                            ConnectionState.CONNECTED -> "${status.kernelName} ${status.version} · ${status.profile.label}"
+                            ConnectionState.ERROR -> "Root access required"
+                            ConnectionState.CONNECTED -> if (status.hasArr3sxHook) {
+                                "${status.kernelName} ${status.version} · ${status.profile.label}"
+                            } else {
+                                "Generic Linux mode (arr3sx hook not found)"
+                            }
                         }
                         Text(
                             text = subtitle,
@@ -183,7 +203,7 @@ fun KernelManagerApp(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.largeTopAppBarColors(
+                colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
@@ -221,18 +241,22 @@ fun KernelManagerApp(
                 Destination.TELEMETRY -> TelemetryScreen(
                     connectionState = connectionState,
                     status = status,
+                    bigHistory = bigHistory,
                     onRetry = {
                         connectionState = ConnectionState.LOADING
                         retryNonce++
                     },
                 )
                 Destination.CONTROLS -> ControlsScreen(
-                    enabled = connectionState == ConnectionState.CONNECTED,
+                    connected = connectionState == ConnectionState.CONNECTED,
+                    hasHook = status.hasArr3sxHook,
                     status = status,
                     sliderValue = sliderValue,
+                    swapSlider = swapSlider,
                     onProfileSelect = { profile ->
                         scope.launch {
                             val ok = KernelRepository.applyNode("profile", profile.id.toString())
+                            if (ok) BootConfig.update(context) { it.copy(profileId = profile.id) }
                             showFeedback(ok, "${profile.label} profile applied")
                             refreshNow()
                         }
@@ -240,6 +264,7 @@ fun KernelManagerApp(
                     onOcToggle = { on ->
                         scope.launch {
                             val ok = KernelRepository.applyNode("oc_enable", if (on) "1" else "0")
+                            if (ok) BootConfig.update(context) { it.copy(ocEnabled = on) }
                             showFeedback(ok, if (on) "Overclock enabled" else "Overclock disabled")
                             refreshNow()
                         }
@@ -247,12 +272,12 @@ fun KernelManagerApp(
                     onOcpToggle = { on ->
                         scope.launch {
                             val ok = KernelRepository.applyNode("ocp_guard", if (on) "1" else "0")
+                            if (ok) BootConfig.update(context) { it.copy(ocpGuard = on) }
                             showFeedback(ok, if (on) "OCP guard enabled" else "OCP guard disabled")
                             refreshNow()
                         }
                     },
-                    onPickBigLock = { freqPickerIsBig = true },
-                    onPickLitLock = { freqPickerIsBig = false },
+                    onOpenPicker = { activePicker = it },
                     onThermalSelect = { mode ->
                         if (mode == ThermalMode.FULL_OFF) {
                             showFullOffDialog = true
@@ -260,6 +285,11 @@ fun KernelManagerApp(
                             scope.launch {
                                 val target = sliderValue.toInt()
                                 val ok = KernelRepository.applyThermalMode(mode, target)
+                                if (ok) {
+                                    BootConfig.update(context) {
+                                        it.copy(thermalModeId = mode.id, thermalLimitC = target)
+                                    }
+                                }
                                 val msg = if (mode == ThermalMode.STOCK) {
                                     "Stock thermal protection restored"
                                 } else {
@@ -283,14 +313,40 @@ fun KernelManagerApp(
                         sliderValue = target.toFloat()
                         scope.launch {
                             val ok = KernelRepository.applyThermalMode(ThermalMode.CUSTOM, target)
+                            if (ok) {
+                                BootConfig.update(context) {
+                                    it.copy(thermalModeId = ThermalMode.CUSTOM.id, thermalLimitC = target)
+                                }
+                            }
                             showFeedback(ok, "Throttle target set to $target °C")
                             refreshNow()
                         }
                     },
+                    onSwapChange = { v ->
+                        swapDragging = true
+                        swapSlider = v
+                    },
+                    onSwapCommit = { v ->
+                        swapDragging = false
+                        val target = v.toInt().coerceIn(0, 200)
+                        swapSlider = target.toFloat()
+                        scope.launch {
+                            val ok = KernelRepository.applySwappiness(target)
+                            if (ok) BootConfig.update(context) { it.copy(swappiness = target) }
+                            showFeedback(ok, "Swappiness set to $target")
+                            refreshNow()
+                        }
+                    },
                 )
-                Destination.APPEARANCE -> AppearanceScreen(
+                Destination.SETTINGS -> SettingsScreen(
                     themeMode = themeMode,
                     onThemeModeChange = onThemeModeChange,
+                    applyOnBoot = applyOnBoot,
+                    onApplyOnBootChange = { on ->
+                        applyOnBoot = on
+                        BootConfig.update(context) { it.copy(applyOnBoot = on) }
+                        showFeedback(true, if (on) "Apply on boot enabled" else "Apply on boot disabled")
+                    },
                 )
             }
         }
@@ -321,6 +377,7 @@ fun KernelManagerApp(
                         showFullOffDialog = false
                         scope.launch {
                             val ok = KernelRepository.applyThermalMode(ThermalMode.FULL_OFF, 0)
+                            if (ok) BootConfig.update(context) { it.copy(thermalModeId = ThermalMode.FULL_OFF.id) }
                             showFeedback(ok, "Thermal protection turned off")
                             refreshNow()
                         }
@@ -337,70 +394,150 @@ fun KernelManagerApp(
         )
     }
 
-    freqPickerIsBig?.let { isBig ->
-        val options = if (isBig) bigFreqs else litFreqs
-        val current = if (isBig) status.bigLockKhz else status.litLockKhz
-        AlertDialog(
-            onDismissRequest = { freqPickerIsBig = null },
-            shape = RoundedCornerShape(28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            icon = { Icon(Icons.Rounded.Memory, contentDescription = null) },
-            title = { Text(if (isBig) "Big cluster lock" else "Little cluster lock") },
-            text = {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    items(options) { khz ->
-                        val selected = khz == current
-                        val label = if (khz == 0) "Unlocked (dynamic)" else "${khz / 1000} MHz"
-                        Surface(
-                            shape = CircleShape,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(CircleShape)
-                                .clickable {
-                                    freqPickerIsBig = null
-                                    scope.launch {
-                                        val maxBig = bigFreqs.getOrElse(1) { 2860000 }
-                                        val ok = KernelRepository.applyFrequencyLock(isBig, khz, maxBig)
-                                        val cluster = if (isBig) "Big cluster" else "Little cluster"
-                                        val msg = if (khz == 0) {
-                                            "$cluster unlocked"
-                                        } else {
-                                            "$cluster locked at ${khz / 1000} MHz"
-                                        }
-                                        showFeedback(ok, msg)
-                                        refreshNow()
-                                    }
-                                },
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                            )
+    activePicker?.let { picker ->
+        when (picker) {
+            PickerType.BIG_LOCK, PickerType.LIT_LOCK, PickerType.GPU_LOCK -> {
+                val options = when (picker) {
+                    PickerType.BIG_LOCK -> caps.bigFreqs
+                    PickerType.LIT_LOCK -> caps.litFreqs
+                    PickerType.GPU_LOCK -> caps.gpuFreqs
+                    else -> emptyList()
+                }
+                val current = when (picker) {
+                    PickerType.BIG_LOCK -> status.bigLockKhz
+                    PickerType.LIT_LOCK -> status.litLockKhz
+                    PickerType.GPU_LOCK -> status.gpuMaxLockKhz
+                    else -> 0
+                }
+                val title = when (picker) {
+                    PickerType.BIG_LOCK -> "Big cluster lock"
+                    PickerType.LIT_LOCK -> "Little cluster lock"
+                    PickerType.GPU_LOCK -> "GPU max frequency"
+                    else -> ""
+                }
+                OptionPickerDialog(
+                    title = title,
+                    options = options.map { khz -> if (khz == 0) "Unlocked (dynamic)" else "${khz / 1000} MHz" },
+                    selectedIndex = options.indexOf(current).coerceAtLeast(0),
+                    onDismiss = { activePicker = null },
+                    onSelect = { idx ->
+                        val khz = options[idx]
+                        activePicker = null
+                        scope.launch {
+                            when (picker) {
+                                PickerType.GPU_LOCK -> {
+                                    val ok = KernelRepository.applyGpuMaxLock(khz)
+                                    if (ok) BootConfig.update(context) { it.copy(gpuMaxKhz = khz) }
+                                    val msg = if (khz == 0) "GPU max frequency unlocked" else "GPU capped at ${khz / 1000} MHz"
+                                    showFeedback(ok, msg)
+                                }
+                                else -> {
+                                    val isBig = picker == PickerType.BIG_LOCK
+                                    val maxBig = caps.bigFreqs.getOrElse(1) { 2860000 }
+                                    val ok = KernelRepository.applyFrequencyLock(isBig, khz, maxBig)
+                                    val cluster = if (isBig) "Big cluster" else "Little cluster"
+                                    val msg = if (khz == 0) "$cluster unlocked" else "$cluster locked at ${khz / 1000} MHz"
+                                    showFeedback(ok, msg)
+                                }
+                            }
+                            refreshNow()
                         }
+                    },
+                )
+            }
+            PickerType.IO_SCHED -> {
+                OptionPickerDialog(
+                    title = "I/O scheduler",
+                    options = caps.ioSchedulers,
+                    selectedIndex = caps.ioSchedulers.indexOf(status.ioScheduler).coerceAtLeast(0),
+                    onDismiss = { activePicker = null },
+                    onSelect = { idx ->
+                        val sched = caps.ioSchedulers[idx]
+                        activePicker = null
+                        scope.launch {
+                            val ok = KernelRepository.applyIoScheduler(sched)
+                            if (ok) BootConfig.update(context) { it.copy(ioScheduler = sched) }
+                            showFeedback(ok, "I/O scheduler set to $sched")
+                            refreshNow()
+                        }
+                    },
+                )
+            }
+            PickerType.TCP_CONG -> {
+                OptionPickerDialog(
+                    title = "TCP congestion control",
+                    options = caps.tcpAlgorithms,
+                    selectedIndex = caps.tcpAlgorithms.indexOf(status.tcpCongestion).coerceAtLeast(0),
+                    onDismiss = { activePicker = null },
+                    onSelect = { idx ->
+                        val algo = caps.tcpAlgorithms[idx]
+                        activePicker = null
+                        scope.launch {
+                            val ok = KernelRepository.applyTcpCongestion(algo)
+                            if (ok) BootConfig.update(context) { it.copy(tcpCongestion = algo) }
+                            showFeedback(ok, "TCP congestion set to $algo")
+                            refreshNow()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionPickerDialog(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = { Icon(Icons.Rounded.Memory, contentDescription = null) },
+        title = { Text(title) },
+        text = {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(options.indices.toList()) { idx ->
+                    val selected = idx == selectedIndex
+                    Surface(
+                        shape = CircleShape,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .clickable { onSelect(idx) },
+                    ) {
+                        Text(
+                            text = options[idx],
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { freqPickerIsBig = null }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -408,6 +545,7 @@ fun KernelManagerApp(
 private fun TelemetryScreen(
     connectionState: ConnectionState,
     status: KernelStatus,
+    bigHistory: List<Float>,
     onRetry: () -> Unit,
 ) {
     LazyColumn(
@@ -449,13 +587,12 @@ private fun TelemetryScreen(
                             }
                         } else {
                             Text(
-                                text = "Kernel hook not found",
+                                text = "Root access unavailable",
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Make sure root access is granted and the arr3sx kernel is running. " +
-                                    "This app reads and writes /sys/kernel/arr3sx.",
+                                text = "Grant root permission in KernelSU / BakaSU to read live telemetry and apply controls.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -510,6 +647,17 @@ private fun TelemetryScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                    if (bigHistory.size >= 2) {
+                        Spacer(Modifier.height(14.dp))
+                        Sparkline(
+                            points = bigHistory,
+                            maxValue = 2900f,
+                            lineColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp),
+                        )
+                    }
                 }
             }
         }
@@ -562,12 +710,44 @@ private fun TelemetryScreen(
                     modifier = Modifier.weight(1f),
                 )
                 StatTile(
-                    eyebrow = "TEMPERATURE",
+                    eyebrow = "CPU TEMP",
                     value = String.format(Locale.US, "%.1f °C", status.tempC),
                     supporting = tempLevel + protectionText,
                     containerColor = tempContainer,
                     contentColor = tempContent,
                     supportingColor = tempContent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        item {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                StatTile(
+                    eyebrow = "MALI GPU",
+                    value = if (status.gpuCurKhz > 0) "${status.gpuCurKhz / 1000} MHz" else "—",
+                    supporting = "${status.gpuUtilPct}% load" +
+                        if (status.gpuMaxLockKhz > 0) " · cap ${status.gpuMaxLockKhz / 1000}" else "",
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                StatTile(
+                    eyebrow = "BATTERY",
+                    value = "${status.batteryPct}%",
+                    supporting = String.format(
+                        Locale.US,
+                        "%.1f °C · %d mA",
+                        status.batteryTempC,
+                        status.batteryCurrentMa,
+                    ),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -602,13 +782,38 @@ private fun TelemetryScreen(
 }
 
 @Composable
+private fun Sparkline(
+    points: List<Float>,
+    maxValue: Float,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        if (points.size < 2) return@Canvas
+        val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+        val path = Path()
+        points.forEachIndexed { idx, value ->
+            val x = idx * stepX
+            val ratio = (value / maxValue).coerceIn(0f, 1f)
+            val y = size.height - (ratio * size.height)
+            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path = path,
+            color = lineColor,
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
 private fun StatTile(
     eyebrow: String,
     value: String,
     supporting: String,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
-    supportingColor: androidx.compose.ui.graphics.Color,
+    containerColor: Color,
+    contentColor: Color,
+    supportingColor: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -640,24 +845,28 @@ private fun StatTile(
 
 @Composable
 private fun ControlsScreen(
-    enabled: Boolean,
+    connected: Boolean,
+    hasHook: Boolean,
     status: KernelStatus,
     sliderValue: Float,
+    swapSlider: Float,
     onProfileSelect: (PerformanceProfile) -> Unit,
     onOcToggle: (Boolean) -> Unit,
     onOcpToggle: (Boolean) -> Unit,
-    onPickBigLock: () -> Unit,
-    onPickLitLock: () -> Unit,
+    onOpenPicker: (PickerType) -> Unit,
     onThermalSelect: (ThermalMode) -> Unit,
     onSliderChange: (Float) -> Unit,
     onSliderCommit: (Float) -> Unit,
+    onSwapChange: (Float) -> Unit,
+    onSwapCommit: (Float) -> Unit,
 ) {
+    val hookEnabled = connected && hasHook
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxSize()
-            .alpha(if (enabled) 1f else 0.38f),
+            .alpha(if (connected) 1f else 0.38f),
     ) {
         item {
             SectionTitle("Performance profile")
@@ -665,7 +874,7 @@ private fun ControlsScreen(
                 labels = PerformanceProfile.entries.map { it.label },
                 selectedIndex = status.profile.id,
                 dangerIndex = PerformanceProfile.EXTREME.id,
-                enabled = enabled,
+                enabled = hookEnabled,
                 onSelect = { onProfileSelect(PerformanceProfile.fromId(it)) },
             )
         }
@@ -677,7 +886,7 @@ private fun ControlsScreen(
                     title = "Overclock",
                     supporting = "Allow the big cluster to boost up to 2860 MHz",
                     checked = status.ocEnabled,
-                    enabled = enabled,
+                    enabled = hookEnabled,
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
                     onCheckedChange = onOcToggle,
                 )
@@ -685,7 +894,7 @@ private fun ControlsScreen(
                     title = "Dynamic OCP guard",
                     supporting = "Steps clocks down on BUCK2 overcurrent. Keep this on.",
                     checked = status.ocpGuard,
-                    enabled = enabled,
+                    enabled = hookEnabled,
                     shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
                     onCheckedChange = onOcpToggle,
                 )
@@ -699,17 +908,25 @@ private fun ControlsScreen(
                     title = "Big cluster",
                     supporting = "Locking above 2652 MHz keeps one big core online.",
                     value = if (status.bigLockKhz > 0) "${status.bigLockKhz / 1000} MHz" else "Unlocked",
-                    enabled = enabled,
+                    enabled = hookEnabled,
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
-                    onClick = onPickBigLock,
+                    onClick = { onOpenPicker(PickerType.BIG_LOCK) },
                 )
                 GroupedValueRow(
                     title = "Little cluster",
                     supporting = null,
                     value = if (status.litLockKhz > 0) "${status.litLockKhz / 1000} MHz" else "Unlocked",
-                    enabled = enabled,
+                    enabled = hookEnabled,
+                    shape = RoundedCornerShape(4.dp),
+                    onClick = { onOpenPicker(PickerType.LIT_LOCK) },
+                )
+                GroupedValueRow(
+                    title = "Mali GPU max",
+                    supporting = "Cap maximum GPU frequency",
+                    value = if (status.gpuMaxLockKhz > 0) "${status.gpuMaxLockKhz / 1000} MHz" else "Unlocked",
+                    enabled = connected,
                     shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
-                    onClick = onPickLitLock,
+                    onClick = { onOpenPicker(PickerType.GPU_LOCK) },
                 )
             }
         }
@@ -727,7 +944,7 @@ private fun ControlsScreen(
                             labels = ThermalMode.entries.map { it.label },
                             selectedIndex = status.thermalMode.id,
                             dangerIndex = ThermalMode.FULL_OFF.id,
-                            enabled = enabled,
+                            enabled = hookEnabled,
                             onSelect = { onThermalSelect(ThermalMode.fromId(it)) },
                         )
                     }
@@ -795,7 +1012,7 @@ private fun ControlsScreen(
                             ) {
                                 FilledTonalButton(
                                     onClick = { onSliderCommit(sliderValue - 5f) },
-                                    enabled = enabled,
+                                    enabled = hookEnabled,
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
@@ -806,12 +1023,12 @@ private fun ControlsScreen(
                                     onValueChange = onSliderChange,
                                     onValueChangeFinished = { onSliderCommit(sliderValue) },
                                     valueRange = KernelRepository.THERMAL_MIN_C.toFloat()..KernelRepository.THERMAL_MAX_C.toFloat(),
-                                    enabled = enabled,
+                                    enabled = hookEnabled,
                                     modifier = Modifier.weight(1f),
                                 )
                                 FilledTonalButton(
                                     onClick = { onSliderCommit(sliderValue + 5f) },
-                                    enabled = enabled,
+                                    enabled = hookEnabled,
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
@@ -823,19 +1040,84 @@ private fun ControlsScreen(
                 }
             }
         }
+
+        item {
+            SectionTitle("System & I/O")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                GroupedValueRow(
+                    title = "I/O scheduler",
+                    supporting = "Block queue scheduler for internal storage",
+                    value = status.ioScheduler,
+                    enabled = connected,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
+                    onClick = { onOpenPicker(PickerType.IO_SCHED) },
+                )
+                GroupedValueRow(
+                    title = "TCP congestion",
+                    supporting = "Network congestion control algorithm",
+                    value = status.tcpCongestion,
+                    enabled = connected,
+                    shape = RoundedCornerShape(4.dp),
+                    onClick = { onOpenPicker(PickerType.TCP_CONG) },
+                )
+                Surface(
+                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "VM swappiness",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = swapSlider.toInt().toString(),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Slider(
+                            value = swapSlider,
+                            onValueChange = onSwapChange,
+                            onValueChangeFinished = { onSwapCommit(swapSlider) },
+                            valueRange = 0f..200f,
+                            enabled = connected,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun AppearanceScreen(
+private fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    applyOnBoot: Boolean,
+    onApplyOnBootChange: (Boolean) -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        item {
+            SectionTitle("Startup")
+            GroupedSwitchRow(
+                title = "Apply on boot",
+                supporting = "Restore your saved profile, overclock, thermal, GPU, and I/O settings after reboot.",
+                checked = applyOnBoot,
+                enabled = true,
+                shape = RoundedCornerShape(28.dp),
+                onCheckedChange = onApplyOnBootChange,
+            )
+        }
         item {
             SectionTitle("Theme")
             ExpressiveSegmentedRow(

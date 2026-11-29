@@ -25,6 +25,7 @@ enum class ThermalMode(val id: Int, val label: String) {
 }
 
 data class KernelStatus(
+    val hasArr3sxHook: Boolean = false,
     val kernelName: String = "arr3sx_kernel",
     val version: String = "",
     val profile: PerformanceProfile = PerformanceProfile.PERFORMANCE,
@@ -40,11 +41,38 @@ data class KernelStatus(
     val thermalLimitC: Int = 85,
     val tempC: Float = 0f,
     val onlineCpus: String = "—",
+    // GPU (Mali-G72)
+    val gpuCurKhz: Int = 0,
+    val gpuUtilPct: Int = 0,
+    val gpuMaxLockKhz: Int = 0,
+    // Battery
+    val batteryPct: Int = 0,
+    val batteryTempC: Float = 0f,
+    val batteryCurrentMa: Int = 0,
+    // System & I/O
+    val ioScheduler: String = "—",
+    val tcpCongestion: String = "—",
+    val swappiness: Int = 60,
+)
+
+data class SystemCapabilities(
+    val bigFreqs: List<Int> = KernelRepository.defaultBigFreqs,
+    val litFreqs: List<Int> = KernelRepository.defaultLitFreqs,
+    val gpuFreqs: List<Int> = listOf(0, 572000, 546000, 455000, 338000, 299000, 260000),
+    val ioSchedulers: List<String> = emptyList(),
+    val tcpAlgorithms: List<String> = emptyList(),
 )
 
 object KernelRepository {
 
     const val SYS_ROOT = "/sys/kernel/arr3sx"
+    private const val GPU_ROOT = "/sys/devices/platform/17500000.mali"
+    private const val BAT_ROOT = "/sys/class/power_supply/battery"
+    private const val IO_SCHED = "/sys/block/sda/queue/scheduler"
+    private const val TCP_AVAIL = "/proc/sys/net/ipv4/tcp_available_congestion_control"
+    private const val TCP_CUR = "/proc/sys/net/ipv4/tcp_congestion_control"
+    private const val VM_SWAPPINESS = "/proc/sys/vm/swappiness"
+
     const val THERMAL_MIN_C = 55
     const val THERMAL_MAX_C = 110
 
@@ -57,32 +85,54 @@ object KernelRepository {
 
     suspend fun readStatus(): KernelStatus? = withContext(Dispatchers.IO) {
         val raw = RootShell.readNode("$SYS_ROOT/status")
-        if (raw.isBlank()) return@withContext null
-
         val map = buildMap {
             raw.lineSequence().forEach { line ->
                 val eq = line.indexOf('=')
                 if (eq > 0) put(line.substring(0, eq).trim(), line.substring(eq + 1).trim())
             }
         }
-        if (map.isEmpty()) return@withContext null
+        val hasHook = map.isNotEmpty()
 
         val tempRaw = RootShell.readNode("/sys/class/thermal/thermal_zone0/temp")
         val onlineRaw = RootShell.readNode("/sys/devices/system/cpu/online")
         val maxBigRaw = RootShell.readNode("/sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq")
 
+        // If neither hook nor root sysfs is readable, report disconnected.
+        if (!hasHook && onlineRaw.isBlank() && tempRaw.isBlank()) return@withContext null
+
+        val bigCur = map["big_cur_khz"]?.toIntOrNull()
+            ?: RootShell.readNode("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq").toIntOrNull()
+            ?: 0
+        val litCur = map["lit_cur_khz"]?.toIntOrNull()
+            ?: RootShell.readNode("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").toIntOrNull()
+            ?: 0
+
+        val gpuClock = RootShell.readNode("$GPU_ROOT/clock").toIntOrNull() ?: 0
+        val gpuUtil = RootShell.readNode("$GPU_ROOT/utilization").toIntOrNull() ?: 0
+        val gpuMaxLock = RootShell.readNode("$GPU_ROOT/dvfs_max_lock").toIntOrNull() ?: 0
+
+        val batPct = RootShell.readNode("$BAT_ROOT/capacity").toIntOrNull() ?: 0
+        val batTemp = (RootShell.readNode("$BAT_ROOT/temp").toIntOrNull() ?: 0) / 10f
+        val batCur = RootShell.readNode("$BAT_ROOT/current_now").toIntOrNull() ?: 0
+
+        val ioRaw = RootShell.readNode(IO_SCHED)
+        val ioCur = Regex("\\[([^\\]]+)]").find(ioRaw)?.groupValues?.getOrNull(1) ?: "—"
+        val tcpCur = RootShell.readNode(TCP_CUR).ifBlank { "—" }
+        val swappiness = RootShell.readNode(VM_SWAPPINESS).toIntOrNull() ?: 60
+
         val bypassFallback = if ((map["thermal_bypass"]?.toIntOrNull() ?: 0) == 1) 2 else 0
         val tModeId = map["thermal_mode"]?.toIntOrNull() ?: bypassFallback
 
         KernelStatus(
-            kernelName = map["kernel"].orEmpty().ifBlank { "arr3sx_kernel" },
+            hasArr3sxHook = hasHook,
+            kernelName = map["kernel"].orEmpty().ifBlank { if (hasHook) "arr3sx_kernel" else "Generic Linux" },
             version = map["version"].orEmpty(),
             profile = PerformanceProfile.fromId(map["profile"]?.toIntOrNull() ?: 1),
             ocEnabled = (map["oc_enable"]?.toIntOrNull() ?: 1) == 1,
             ocpGuard = (map["ocp_guard"]?.toIntOrNull() ?: 1) == 1,
             ocpEvents = map["ocp_events"]?.toIntOrNull() ?: 0,
-            bigCurKhz = map["big_cur_khz"]?.toIntOrNull() ?: 0,
-            litCurKhz = map["lit_cur_khz"]?.toIntOrNull() ?: 0,
+            bigCurKhz = bigCur,
+            litCurKhz = litCur,
             bigMaxKhz = maxBigRaw.toIntOrNull() ?: 0,
             bigLockKhz = map["freq_lock_big"]?.toIntOrNull() ?: 0,
             litLockKhz = map["freq_lock_lit"]?.toIntOrNull() ?: 0,
@@ -91,29 +141,75 @@ object KernelRepository {
                 .coerceIn(THERMAL_MIN_C, THERMAL_MAX_C),
             tempC = (tempRaw.toIntOrNull() ?: 0) / 1000f,
             onlineCpus = onlineRaw.ifBlank { "—" },
+            gpuCurKhz = gpuClock,
+            gpuUtilPct = gpuUtil,
+            gpuMaxLockKhz = gpuMaxLock,
+            batteryPct = batPct,
+            batteryTempC = batTemp,
+            batteryCurrentMa = batCur,
+            ioScheduler = ioCur,
+            tcpCongestion = tcpCur,
+            swappiness = swappiness,
         )
     }
 
-    suspend fun loadFrequencies(): Pair<List<Int>, List<Int>> = withContext(Dispatchers.IO) {
+    suspend fun loadCapabilities(): SystemCapabilities = withContext(Dispatchers.IO) {
         val big = parseFreqList(
             RootShell.readNode("/sys/devices/system/cpu/cpu4/cpufreq/scaling_available_frequencies")
         ) ?: defaultBigFreqs
         val lit = parseFreqList(
             RootShell.readNode("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies")
         ) ?: defaultLitFreqs
-        big to lit
+        val gpu = parseFreqList(
+            RootShell.readNode("$GPU_ROOT/dvfs_table")
+        ) ?: listOf(0, 572000, 546000, 455000, 338000, 299000, 260000)
+
+        val ioRaw = RootShell.readNode(IO_SCHED)
+        val ioList = ioRaw.trim().split(Regex("\\s+"))
+            .map { it.removePrefix("[").removeSuffix("]") }
+            .filter { it.isNotBlank() }
+
+        val tcpList = RootShell.readNode(TCP_AVAIL)
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+
+        SystemCapabilities(
+            bigFreqs = big,
+            litFreqs = lit,
+            gpuFreqs = gpu,
+            ioSchedulers = ioList,
+            tcpAlgorithms = tcpList,
+        )
     }
 
     private fun parseFreqList(raw: String): List<Int>? {
         val values = raw.trim().split(Regex("\\s+"))
             .mapNotNull { it.toIntOrNull() }
             .filter { it > 0 }
+            .distinct()
             .sortedDescending()
         return if (values.isEmpty()) null else listOf(0) + values
     }
 
     suspend fun applyNode(node: String, value: String): Boolean = withContext(Dispatchers.IO) {
         RootShell.writeNode("$SYS_ROOT/$node", value)
+    }
+
+    suspend fun applyGpuMaxLock(khz: Int): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode("$GPU_ROOT/dvfs_max_lock", khz.toString())
+    }
+
+    suspend fun applyIoScheduler(scheduler: String): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(IO_SCHED, scheduler)
+    }
+
+    suspend fun applyTcpCongestion(algorithm: String): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(TCP_CUR, algorithm)
+    }
+
+    suspend fun applySwappiness(value: Int): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(VM_SWAPPINESS, value.coerceIn(0, 200).toString())
     }
 
     suspend fun applyFrequencyLock(
