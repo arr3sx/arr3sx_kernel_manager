@@ -17,7 +17,9 @@ Rooted Android kernel manager built with **Kotlin**, **Jetpack Compose**, and **
   - **Overclock & OCP guard:** Runtime `oc_enable` and `ocp_guard` toggles.
   - **Frequency locks:** Big cluster (with safe hotplug core handling), Little cluster, and Mali GPU max frequency cap (`dvfs_max_lock`).
   - **Thermal protection:** Stock, Custom throttle target (`55–110 °C`), and Full off (with confirmation dialog).
-  - **System, I/O & Battery:** I/O scheduler, TCP congestion control (e.g. `bbr`), VM swappiness (`0–200`), and battery charge bypass (`batt_slate_mode`).
+  - **System & I/O:** I/O scheduler, TCP congestion control (e.g. `bbr`), and VM swappiness (`0–200`).
+  - **Battery & charging:** Charge bypass (`batt_slate_mode`), USB fast charge (`batt_high_current_usb`), and charge current limit (`10–100%` via `siop_level`).
+  - **Display & bus boost:** High Brightness Mode (HBM via `/sys/class/lcd/panel/lux`), MIF memory bus boost (`1352 MHz`), and Camera ISP devfreq boost (`690 MHz`).
 - **Automation & Shortcuts**
   - **Apply on boot** (`BootReceiver`) to restore saved settings after reboot.
   - **Quick Settings tile** (`ProfileTileService`) to cycle performance profiles from the notification shade.
