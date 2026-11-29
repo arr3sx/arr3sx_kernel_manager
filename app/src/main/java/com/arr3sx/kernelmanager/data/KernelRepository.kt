@@ -80,8 +80,8 @@ object KernelRepository {
     private const val TCP_CUR = "/proc/sys/net/ipv4/tcp_congestion_control"
     private const val VM_SWAPPINESS = "/proc/sys/vm/swappiness"
     private const val LCD_LUX = "/sys/class/lcd/panel/lux"
-    private const val MIF_MIN = "/sys/class/devfreq/17000010.devfreq_mif/min_freq"
-    private const val CAM_MIN = "/sys/class/devfreq/17000050.devfreq_cam/min_freq"
+    private const val MIF_MIN = "/sys/class/devfreq/17000010.devfreq_mif/scaling_devfreq_min"
+    private const val CAM_MIN = "/sys/class/devfreq/17000050.devfreq_cam/scaling_devfreq_min"
 
     const val THERMAL_MIN_C = 55
     const val THERMAL_MAX_C = 110
