@@ -50,6 +50,12 @@ data class KernelStatus(
     val batteryTempC: Float = 0f,
     val batteryCurrentMa: Int = 0,
     val chargeBypass: Boolean = false,
+    val usbFastCharge: Boolean = false,
+    val chargeCurrentPct: Int = 100,
+    // Display & Devfreq Boost
+    val hbmEnabled: Boolean = false,
+    val mifBoost: Boolean = false,
+    val camBoost: Boolean = false,
     // System & I/O
     val ioScheduler: String = "—",
     val tcpCongestion: String = "—",
@@ -73,6 +79,9 @@ object KernelRepository {
     private const val TCP_AVAIL = "/proc/sys/net/ipv4/tcp_available_congestion_control"
     private const val TCP_CUR = "/proc/sys/net/ipv4/tcp_congestion_control"
     private const val VM_SWAPPINESS = "/proc/sys/vm/swappiness"
+    private const val LCD_LUX = "/sys/class/lcd/panel/lux"
+    private const val MIF_MIN = "/sys/class/devfreq/17000010.devfreq_mif/min_freq"
+    private const val CAM_MIN = "/sys/class/devfreq/17000050.devfreq_cam/min_freq"
 
     const val THERMAL_MIN_C = 55
     const val THERMAL_MAX_C = 110
@@ -116,6 +125,11 @@ object KernelRepository {
         val batTemp = (RootShell.readNode("$BAT_ROOT/temp").toIntOrNull() ?: 0) / 10f
         val batCur = RootShell.readNode("$BAT_ROOT/current_now").toIntOrNull() ?: 0
         val chargeBypass = (RootShell.readNode("$BAT_ROOT/batt_slate_mode").toIntOrNull() ?: 0) == 1
+        val usbFast = (RootShell.readNode("$BAT_ROOT/batt_high_current_usb").toIntOrNull() ?: 0) == 1
+        val siop = (RootShell.readNode("$BAT_ROOT/siop_level").toIntOrNull() ?: 100).coerceIn(10, 100)
+        val hbm = (RootShell.readNode(LCD_LUX).toIntOrNull() ?: -1) >= 20000
+        val mifBoost = (RootShell.readNode(MIF_MIN).toIntOrNull() ?: 0) >= 1352000
+        val camBoost = (RootShell.readNode(CAM_MIN).toIntOrNull() ?: 0) >= 660000
 
         val ioRaw = RootShell.readNode(IO_SCHED)
         val ioCur = Regex("\\[([^\\]]+)]").find(ioRaw)?.groupValues?.getOrNull(1) ?: "—"
@@ -150,6 +164,11 @@ object KernelRepository {
             batteryTempC = batTemp,
             batteryCurrentMa = batCur,
             chargeBypass = chargeBypass,
+            usbFastCharge = usbFast,
+            chargeCurrentPct = siop,
+            hbmEnabled = hbm,
+            mifBoost = mifBoost,
+            camBoost = camBoost,
             ioScheduler = ioCur,
             tcpCongestion = tcpCur,
             swappiness = swappiness,
@@ -217,6 +236,26 @@ object KernelRepository {
 
     suspend fun applyChargeBypass(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
         RootShell.writeNode("$BAT_ROOT/batt_slate_mode", if (enabled) "1" else "0")
+    }
+
+    suspend fun applyUsbFastCharge(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode("$BAT_ROOT/batt_high_current_usb", if (enabled) "1" else "0")
+    }
+
+    suspend fun applyChargeCurrentPct(pct: Int): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode("$BAT_ROOT/siop_level", pct.coerceIn(10, 100).toString())
+    }
+
+    suspend fun applyHbm(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(LCD_LUX, if (enabled) "40000" else "-1")
+    }
+
+    suspend fun applyMifBoost(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(MIF_MIN, if (enabled) "1352000" else "421000")
+    }
+
+    suspend fun applyCamBoost(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        RootShell.writeNode(CAM_MIN, if (enabled) "690000" else "590000")
     }
 
     suspend fun applyFrequencyLock(

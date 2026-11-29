@@ -128,6 +128,8 @@ fun KernelManagerApp(
     var sliderDragging by remember { mutableStateOf(false) }
     var swapSlider by remember { mutableFloatStateOf(60f) }
     var swapDragging by remember { mutableStateOf(false) }
+    var chargeSlider by remember { mutableFloatStateOf(100f) }
+    var chargeDragging by remember { mutableStateOf(false) }
     var retryNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
@@ -144,6 +146,7 @@ fun KernelManagerApp(
                 if (bigHistory.size > 30) bigHistory.removeAt(0)
                 if (!sliderDragging) sliderValue = latest.thermalLimitC.toFloat()
                 if (!swapDragging) swapSlider = latest.swappiness.toFloat()
+                if (!chargeDragging) chargeSlider = latest.chargeCurrentPct.toFloat()
             } else {
                 connectionState = ConnectionState.ERROR
             }
@@ -341,6 +344,49 @@ fun KernelManagerApp(
                         scope.launch {
                             val ok = KernelRepository.applyChargeBypass(on)
                             showFeedback(ok, if (on) "Charging paused (bypass active)" else "Normal charging resumed")
+                            refreshNow()
+                        }
+                    },
+                    chargeSlider = chargeSlider,
+                    onUsbFastChargeToggle = { on ->
+                        scope.launch {
+                            val ok = KernelRepository.applyUsbFastCharge(on)
+                            showFeedback(ok, if (on) "USB fast charge enabled" else "USB fast charge disabled")
+                            refreshNow()
+                        }
+                    },
+                    onChargeSliderChange = { v ->
+                        chargeDragging = true
+                        chargeSlider = v
+                    },
+                    onChargeSliderCommit = { v ->
+                        chargeDragging = false
+                        val target = v.toInt().coerceIn(10, 100)
+                        chargeSlider = target.toFloat()
+                        scope.launch {
+                            val ok = KernelRepository.applyChargeCurrentPct(target)
+                            showFeedback(ok, "Charge current limit set to $target%")
+                            refreshNow()
+                        }
+                    },
+                    onHbmToggle = { on ->
+                        scope.launch {
+                            val ok = KernelRepository.applyHbm(on)
+                            showFeedback(ok, if (on) "High brightness mode enabled" else "High brightness mode disabled")
+                            refreshNow()
+                        }
+                    },
+                    onMifBoostToggle = { on ->
+                        scope.launch {
+                            val ok = KernelRepository.applyMifBoost(on)
+                            showFeedback(ok, if (on) "MIF memory bus boost enabled" else "MIF bus boost disabled")
+                            refreshNow()
+                        }
+                    },
+                    onCamBoostToggle = { on ->
+                        scope.launch {
+                            val ok = KernelRepository.applyCamBoost(on)
+                            showFeedback(ok, if (on) "Camera ISP boost enabled" else "Camera ISP boost disabled")
                             refreshNow()
                         }
                     },
@@ -867,6 +913,13 @@ private fun ControlsScreen(
     onSwapChange: (Float) -> Unit,
     onSwapCommit: (Float) -> Unit,
     onChargeBypassToggle: (Boolean) -> Unit,
+    chargeSlider: Float,
+    onUsbFastChargeToggle: (Boolean) -> Unit,
+    onChargeSliderChange: (Float) -> Unit,
+    onChargeSliderCommit: (Float) -> Unit,
+    onHbmToggle: (Boolean) -> Unit,
+    onMifBoostToggle: (Boolean) -> Unit,
+    onCamBoostToggle: (Boolean) -> Unit,
 ) {
     val hookEnabled = connected && hasHook
     LazyColumn(
@@ -1102,15 +1155,85 @@ private fun ControlsScreen(
         }
 
         item {
-            SectionTitle("Battery")
-            GroupedSwitchRow(
-                title = "Pause charging (bypass)",
-                supporting = "Stops charging while plugged in to reduce battery heat during heavy load.",
-                checked = status.chargeBypass,
-                enabled = connected,
-                shape = RoundedCornerShape(28.dp),
-                onCheckedChange = onChargeBypassToggle,
-            )
+            SectionTitle("Battery & charging")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                GroupedSwitchRow(
+                    title = "Pause charging (bypass)",
+                    supporting = "Stops charging while plugged in to reduce battery heat.",
+                    checked = status.chargeBypass,
+                    enabled = connected,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
+                    onCheckedChange = onChargeBypassToggle,
+                )
+                GroupedSwitchRow(
+                    title = "USB fast charge",
+                    supporting = "Allows higher current draw from USB ports.",
+                    checked = status.usbFastCharge,
+                    enabled = connected,
+                    shape = RoundedCornerShape(4.dp),
+                    onCheckedChange = onUsbFastChargeToggle,
+                )
+                Surface(
+                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Charge current limit",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${chargeSlider.toInt()}%",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Slider(
+                            value = chargeSlider,
+                            onValueChange = onChargeSliderChange,
+                            onValueChangeFinished = { onChargeSliderCommit(chargeSlider) },
+                            valueRange = 10f..100f,
+                            enabled = connected,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionTitle("Display & bus boost")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                GroupedSwitchRow(
+                    title = "High brightness mode (HBM)",
+                    supporting = "Forces outdoor peak OLED brightness.",
+                    checked = status.hbmEnabled,
+                    enabled = connected,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
+                    onCheckedChange = onHbmToggle,
+                )
+                GroupedSwitchRow(
+                    title = "MIF memory bus boost",
+                    supporting = "Raises minimum memory bus clock to 1352 MHz for smoother UI.",
+                    checked = status.mifBoost,
+                    enabled = connected,
+                    shape = RoundedCornerShape(4.dp),
+                    onCheckedChange = onMifBoostToggle,
+                )
+                GroupedSwitchRow(
+                    title = "Camera ISP boost",
+                    supporting = "Raises minimum CAM devfreq clock to 690 MHz to reduce shutter lag.",
+                    checked = status.camBoost,
+                    enabled = connected,
+                    shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
+                    onCheckedChange = onCamBoostToggle,
+                )
+            }
         }
     }
 }
