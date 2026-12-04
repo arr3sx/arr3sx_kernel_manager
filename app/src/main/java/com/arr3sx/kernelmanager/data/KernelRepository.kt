@@ -65,7 +65,7 @@ data class KernelStatus(
 data class SystemCapabilities(
     val bigFreqs: List<Int> = KernelRepository.defaultBigFreqs,
     val litFreqs: List<Int> = KernelRepository.defaultLitFreqs,
-    val gpuFreqs: List<Int> = listOf(0, 572000, 546000, 455000, 338000, 299000, 260000),
+    val gpuFreqs: List<Int> = listOf(0, 598000, 572000, 546000, 455000, 338000, 299000, 260000),
     val ioSchedulers: List<String> = emptyList(),
     val tcpAlgorithms: List<String> = emptyList(),
 )
@@ -119,7 +119,12 @@ object KernelRepository {
 
         val gpuClock = RootShell.readNode("$GPU_ROOT/clock").toIntOrNull() ?: 0
         val gpuUtil = RootShell.readNode("$GPU_ROOT/utilization").toIntOrNull() ?: 0
-        val gpuMaxLock = RootShell.readNode("$GPU_ROOT/dvfs_max_lock").toIntOrNull() ?: 0
+        val gpuMaxLockRaw = RootShell.readNode("$GPU_ROOT/dvfs_max_lock").trim()
+        val gpuMaxLock = gpuMaxLockRaw
+            .substringBefore('/')
+            .trim()
+            .toIntOrNull()
+            ?.takeIf { it > 0 } ?: 0
 
         val batPct = RootShell.readNode("$BAT_ROOT/capacity").toIntOrNull() ?: 0
         val batTemp = (RootShell.readNode("$BAT_ROOT/temp").toIntOrNull() ?: 0) / 10f
@@ -184,7 +189,7 @@ object KernelRepository {
         ) ?: defaultLitFreqs
         val gpu = parseFreqList(
             RootShell.readNode("$GPU_ROOT/dvfs_table")
-        ) ?: listOf(0, 572000, 546000, 455000, 338000, 299000, 260000)
+        ) ?: listOf(0, 598000, 572000, 546000, 455000, 338000, 299000, 260000)
 
         val ioRaw = RootShell.readNode(IO_SCHED)
         val ioList = ioRaw.trim().split(Regex("\\s+"))

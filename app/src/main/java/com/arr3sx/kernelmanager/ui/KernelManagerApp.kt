@@ -254,6 +254,7 @@ fun KernelManagerApp(
                     connected = connectionState == ConnectionState.CONNECTED,
                     hasHook = status.hasArr3sxHook,
                     status = status,
+                    caps = caps,
                     sliderValue = sliderValue,
                     swapSlider = swapSlider,
                     onProfileSelect = { profile ->
@@ -456,6 +457,7 @@ fun KernelManagerApp(
                     PickerType.GPU_LOCK -> caps.gpuFreqs
                     else -> emptyList()
                 }
+                val maxGpuKhz = caps.gpuFreqs.getOrNull(1) ?: 598000
                 val current = when (picker) {
                     PickerType.BIG_LOCK -> status.bigLockKhz
                     PickerType.LIT_LOCK -> status.litLockKhz
@@ -470,7 +472,14 @@ fun KernelManagerApp(
                 }
                 OptionPickerDialog(
                     title = title,
-                    options = options.map { khz -> if (khz == 0) "Unlocked (dynamic)" else "${khz / 1000} MHz" },
+                    options = options.map { khz ->
+                        when {
+                            khz == 0 && picker == PickerType.GPU_LOCK -> "Unlocked (${maxGpuKhz / 1000} MHz)"
+                            khz == maxGpuKhz && picker == PickerType.GPU_LOCK -> "${khz / 1000} MHz (max / unlocked)"
+                            khz == 0 -> "Unlocked (dynamic)"
+                            else -> "${khz / 1000} MHz"
+                        }
+                    },
                     selectedIndex = options.indexOf(current).coerceAtLeast(0),
                     onDismiss = { activePicker = null },
                     onSelect = { idx ->
@@ -901,6 +910,7 @@ private fun ControlsScreen(
     connected: Boolean,
     hasHook: Boolean,
     status: KernelStatus,
+    caps: SystemCapabilities,
     sliderValue: Float,
     swapSlider: Float,
     onProfileSelect: (PerformanceProfile) -> Unit,
@@ -984,7 +994,7 @@ private fun ControlsScreen(
                 GroupedValueRow(
                     title = "Mali GPU max",
                     supporting = "Cap maximum GPU frequency",
-                    value = if (status.gpuMaxLockKhz > 0) "${status.gpuMaxLockKhz / 1000} MHz" else "Unlocked",
+                    value = if (status.gpuMaxLockKhz > 0) "${status.gpuMaxLockKhz / 1000} MHz" else "Unlocked (${(caps.gpuFreqs.getOrNull(1) ?: 598000) / 1000} MHz)",
                     enabled = connected,
                     shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
                     onClick = { onOpenPicker(PickerType.GPU_LOCK) },
